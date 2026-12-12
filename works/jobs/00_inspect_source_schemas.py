@@ -1,3 +1,6 @@
+# Stage 00: What is the structure of the source data?
+## Problem: Performance optimisation and efficiency when reading the files.
+
 
 #!/usr/bin/env python3
 """
