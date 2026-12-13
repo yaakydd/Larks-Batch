@@ -3,6 +3,7 @@
 
 import datetime
 from decimal import Decimal
+from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -39,17 +40,29 @@ SAMPLE_VALUES = {
 }
 
 
+# Expected values after Spark casts each column to string.
+EXPECTED_TEXT = {
+    "string": "x",
+    "int32": "1",
+    "int64": "2",
+    "double": "1.5",
+    "decimal128(12, 2)": "9.99",
+    "timestamp[us]": "2025-01-01 12:00:00",
+    "date32[day]": "2025-01-01",
+    "timestamp[us, tz=UTC]": "2025-01-01 12:00:00",
+}
+
+
 def write_tiny_file(file_path, contract_name, row_count=3, changes=None):
     """Write a small Parquet file for one source contract."""
 
     if contract_name not in SOURCE_CONTRACTS:
-        raise ValueError(
-            f"Unknown source contract: {contract_name}"
-        )
+        raise ValueError(f"Unknown source contract: {contract_name}")
 
     if row_count < 0:
         raise ValueError("row_count cannot be negative.")
 
+    file_path = Path(file_path)
     changes = changes or {}
     columns = {}
 
@@ -57,19 +70,11 @@ def write_tiny_file(file_path, contract_name, row_count=3, changes=None):
         if name in changes.get("drop", []):
             continue
 
-        output_type = changes.get("retype", {}).get(
-            name,
-            footer_type,
-        )
-        output_name = changes.get("rename", {}).get(
-            name,
-            name,
-        )
+        output_type = changes.get("retype", {}).get(name, footer_type)
+        output_name = changes.get("rename", {}).get(name, name)
 
         if output_type not in ARROW_TYPES:
-            raise ValueError(
-                f"Unsupported test data type: {output_type}"
-            )
+            raise ValueError(f"Unsupported test data type: {output_type}")
 
         columns[output_name] = pa.array(
             [SAMPLE_VALUES[output_type]] * row_count,
@@ -83,15 +88,13 @@ def write_tiny_file(file_path, contract_name, row_count=3, changes=None):
         )
 
     file_path.parent.mkdir(parents=True, exist_ok=True)
-
-    pq.write_table(
-        pa.table(columns),
-        file_path,
-    )
+    pq.write_table(pa.table(columns), file_path)
 
 
 def write_tiny_dataset(data_folder):
     """Create a miniature dataset using the lab's source directory layout."""
+
+    data_folder = Path(data_folder)
 
     tiny_files = {
         "clickstream/year=2025/month=01/part-00000.parquet":
@@ -102,8 +105,7 @@ def write_tiny_dataset(data_folder):
             "orders_legacy",
         "orders/export_date=2025-09-02/part-00000.parquet":
             "orders_platform",
-        "reference/products.parquet":
-            "products",
+        "reference/products.parquet": "products",
     }
 
     for relative_path, contract_name in tiny_files.items():

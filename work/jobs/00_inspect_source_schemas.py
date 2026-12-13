@@ -1,23 +1,47 @@
 
-"""Stage 1: Inspect distinct schemas in the raw Parquet sources."""
+"""Stage 1: Inspect distinct schemas in the raw Parquet sources.
+
+Reads Parquet file metadata only. It does not process or modify raw records.
+"""
 
 import sys
 from collections import defaultdict
 from pathlib import Path
 
-from pyspark.sql import SparkSession
+import pyarrow.parquet as pq
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from common import config
 
 
 SOURCE_GROUPS = {
-    "clickstream_legacy": "clickstream/year=*/month=*/*.parquet",
-    "clickstream_platform": "clickstream/ingest_date=*/*.parquet",
-    "orders": "orders/export_date=*/*.parquet",
-    "products": "reference/products.parquet",
+    "clickstream_legacy": str(
+        Path(config.CLICKSTREAM_FILES[0]).relative_to(config.DATA_DIR)
+    ),
+    "clickstream_platform": str(
+        Path(config.CLICKSTREAM_FILES[1]).relative_to(config.DATA_DIR)
+    ),
+    "orders": str(
+        Path(config.ORDER_FILES).relative_to(config.DATA_DIR)
+    ),
+    "products": str(
+        Path(config.PRODUCTS_FILE).relative_to(config.DATA_DIR)
+    ),
 }
 
 
-def inspect_files(spark, data_root, group_name, pattern):
-    """Inspect and group files by their Spark schema."""
+def schema_signature(schema):
+    """Create a consistent identity for a complete Parquet schema."""
+    return tuple(
+        (field.name, str(field.type), field.nullable)
+        for field in schema
+    )
+
+
+def inspect_files(data_root, group_name, pattern):
+    """Inspect and group files that share the same schema."""
+
     files = sorted(
         path for path in data_root.glob(pattern)
         if path.is_file()
@@ -36,32 +60,33 @@ def inspect_files(spark, data_root, group_name, pattern):
 
     for path in files:
         try:
-            schema = (
-                spark.read
-                .option("basePath", str(path.parent))
-                .parquet(str(path))
-                .schema
-            )
-            schemas[schema.json()].append((path, schema))
+            schema = pq.read_schema(path)
+            signature = schema_signature(schema)
+            schemas[signature].append(path)
+
         except Exception as error:
             failures.append((path, error))
 
     print(f"Distinct schemas: {len(schemas):,}")
     print(f"Failed files: {len(failures):,}\n")
 
-    for number, group in enumerate(schemas.values(), start=1):
-        first_path, schema = group[0]
+    for number, (signature, group_files) in enumerate(
+        schemas.items(), start=1
+    ):
+        print(f"### Schema {number}: {len(group_files):,} files")
+        print(
+            f"First file: "
+            f"`{group_files[0].relative_to(data_root)}`\n"
+        )
 
-        print(f"### Schema {number}: {len(group):,} files")
-        print(f"First file: `{first_path.relative_to(data_root)}`\n")
-        print("| Column | Spark type | Nullable |")
+        print("| Column | Type | Nullable |")
         print("|---|---|---|")
 
-        for field in schema.fields:
+        for column_name, column_type, nullable in signature:
             print(
-                f"| {field.name} | "
-                f"{field.dataType.simpleString()} | "
-                f"{field.nullable} |"
+                f"| {column_name} | "
+                f"{column_type} | "
+                f"{nullable} |"
             )
 
         print()
@@ -86,40 +111,25 @@ def main():
     data_root = Path(sys.argv[1]).resolve()
 
     if not data_root.is_dir():
-        print(f"Data folder not found: {data_root}", file=sys.stderr)
-        return 2
-
-    spark = None
-    successful = True
-
-    try:
-        spark = (
-            SparkSession.builder
-            .appName("KloudKart-Source-Schema-Inspection")
-            .getOrCreate()
-        )
-        spark.sparkContext.setLogLevel("WARN")
-
-        print("# Kloud Kart source schema inspection")
-        print(f"\nSource directory: `{data_root}`")
-
-        for name, pattern in SOURCE_GROUPS.items():
-            if not inspect_files(spark, data_root, name, pattern):
-                successful = False
-
-    except Exception as error:
         print(
-            f"Inspection failed: {type(error).__name__}: {error}",
+            f"Data folder not found: {data_root}",
             file=sys.stderr,
         )
-        successful = False
+        return 2
 
-    finally:
-        if spark is not None:
-            spark.stop()
+    print("# Kloud Kart source schema inspection")
+    print(f"\nSource directory: `{data_root}`")
+
+    successful = True
+
+    for group_name, pattern in SOURCE_GROUPS.items():
+        if not inspect_files(data_root, group_name, pattern):
+            successful = False
 
     if successful:
-        print("\nRESULT: All expected source groups inspected successfully.")
+        print(
+            "\nRESULT: All expected source groups inspected successfully."
+        )
         return 0
 
     print("\nRESULT: Inspection incomplete. Review the errors above.")

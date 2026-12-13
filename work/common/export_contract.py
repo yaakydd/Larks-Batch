@@ -2,6 +2,7 @@
 """Validate source export schemas and CSV headers."""
 
 import csv
+from collections import Counter
 
 import pyarrow.parquet as pq
 
@@ -26,6 +27,7 @@ class SchemaContractError(ValueError):
 
 def read_footer_types(file_path):
     """Read ordered column names and types from a Parquet footer."""
+
     try:
         schema = pq.read_schema(file_path)
     except Exception as error:
@@ -41,12 +43,33 @@ def read_footer_types(file_path):
 
 
 def describe_differences(actual_types, expected_types):
-    """Describe missing, unexpected, retyped and reordered columns."""
-    actual = dict(actual_types)
-    expected = dict(expected_types)
+    """Describe missing, unexpected, duplicated, retyped and reordered columns."""
+
+    actual_names = [name for name, _ in actual_types]
+    expected_names = [name for name, _ in expected_types]
+
+    actual_counts = Counter(actual_names)
+    expected_counts = Counter(expected_names)
 
     differences = []
 
+    # Detect duplicate column names.
+    for name, count in actual_counts.items():
+        if count > 1:
+            differences.append(
+                f"duplicate column {name} appears {count} times"
+            )
+
+    for name, count in expected_counts.items():
+        if count > 1:
+            differences.append(
+                f"expected contract contains duplicate column {name}"
+            )
+
+    actual = dict(actual_types)
+    expected = dict(expected_types)
+
+    # Check expected columns and their types.
     for column_name, expected_type in expected_types:
         if column_name not in actual:
             differences.append(
@@ -58,21 +81,20 @@ def describe_differences(actual_types, expected_types):
                 f"expected {expected_type}"
             )
 
+    # Check for unexpected columns.
     for column_name, actual_type in actual_types:
         if column_name not in expected:
             differences.append(
                 f"new column {column_name} ({actual_type})"
             )
 
-    actual_order = [name for name, _ in actual_types]
-    expected_order = [name for name, _ in expected_types]
-
+    # Check column order when the same columns are present.
     if (
-        actual_order != expected_order
-        and set(actual_order) == set(expected_order)
+        actual_counts == expected_counts
+        and actual_names != expected_names
     ):
         differences.append(
-            f"column order is {actual_order}, expected {expected_order}"
+            f"column order is {actual_names}, expected {expected_names}"
         )
 
     return differences
@@ -80,6 +102,7 @@ def describe_differences(actual_types, expected_types):
 
 def require_some_files(file_paths, source_description):
     """Stop when an expected source contains no files."""
+
     if not file_paths:
         raise SchemaContractError(
             f"No files found for {source_description}"
@@ -89,7 +112,13 @@ def require_some_files(file_paths, source_description):
 def group_files_by_contract(file_paths, allowed_contract_names):
     """Group Parquet files by their exact allowed source contract."""
 
+    file_paths = list(file_paths)
     contract_names = list(allowed_contract_names)
+
+    if not file_paths:
+        raise SchemaContractError(
+            "No Parquet files were provided for schema validation."
+        )
 
     if not contract_names:
         raise SchemaContractError(

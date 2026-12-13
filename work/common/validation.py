@@ -1,3 +1,4 @@
+
 """Reusable data quality checks."""
 
 from pyspark.sql import functions as F
@@ -71,7 +72,7 @@ def duplicate_key_summary(df, key_columns):
 
 
 def validate_unique_keys(df, key_columns, dataset_name):
-    """Fail if a key contains nulls or duplicate values."""
+    """Fail if a key contains nulls or duplicate complete values."""
     if not key_columns:
         raise ValueError("Supply at least one key column.")
 
@@ -86,7 +87,12 @@ def validate_unique_keys(df, key_columns, dataset_name):
         null_condition = null_condition | F.col(name).isNull()
 
     null_key_rows = df.filter(null_condition).count()
-    duplicates = duplicate_key_summary(df, key_columns)
+
+    # Check duplicates only among rows with complete keys.
+    duplicates = duplicate_key_summary(
+        df.filter(~null_condition),
+        key_columns,
+    )
 
     if null_key_rows or duplicates["duplicate_groups"]:
         raise ValueError(

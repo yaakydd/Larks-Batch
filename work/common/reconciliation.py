@@ -1,3 +1,4 @@
+
 """Reconciliation checks between pipeline stages."""
 
 OUTCOMES = ("accepted", "duplicate", "rejected", "quarantined")
@@ -16,11 +17,15 @@ def count_outcomes(df, outcome_column):
         for row in rows
     }
 
-    unexpected = set(counts) - set(OUTCOMES)
+    unexpected = [
+        value for value in counts
+        if value not in OUTCOMES
+    ]
 
     if unexpected:
         raise ValueError(
-            f"Unexpected processing outcomes: {sorted(unexpected)}"
+            f"Unexpected processing outcomes: "
+            f"{sorted(str(value) for value in unexpected)}"
         )
 
     return {
@@ -31,6 +36,25 @@ def count_outcomes(df, outcome_column):
 
 def reconcile_outcome_counts(input_count, outcome_counts, dataset_name):
     """Check that every input row has exactly one recorded outcome."""
+    if input_count < 0:
+        raise ValueError("Input count cannot be negative.")
+
+    unexpected = set(outcome_counts) - set(OUTCOMES)
+
+    if unexpected:
+        raise ValueError(
+            f"{dataset_name} has unexpected outcomes: "
+            f"{sorted(unexpected)}"
+        )
+
+    if any(
+        not isinstance(count, int) or count < 0
+        for count in outcome_counts.values()
+    ):
+        raise ValueError(
+            f"{dataset_name} has invalid outcome counts."
+        )
+
     accounted_for = sum(outcome_counts.values())
 
     if input_count != accounted_for:
@@ -43,7 +67,10 @@ def reconcile_outcome_counts(input_count, outcome_counts, dataset_name):
     return {
         "dataset": dataset_name,
         "input_count": input_count,
-        "outcome_counts": outcome_counts,
+        "outcome_counts": {
+            name: outcome_counts.get(name, 0)
+            for name in OUTCOMES
+        },
         "accounted_for": accounted_for,
         "passed": True,
     }
@@ -68,7 +95,6 @@ def reconcile_loaded_data(expected_df, loaded_df, columns, dataset_name):
             f"{dataset_name} schemas differ after loading."
         )
 
-    # exceptAll keeps duplicate multiplicity when comparing the rows.
     missing_rows = expected.exceptAll(loaded).count()
     unexpected_rows = loaded.exceptAll(expected).count()
 
